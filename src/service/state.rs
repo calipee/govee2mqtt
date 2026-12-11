@@ -693,6 +693,12 @@ impl State {
             self.device_mut(&device.sku, &device.id)
                 .await
                 .set_active_scene(Some(scene));
+
+            // The LAN API has no scene readback, so publish the optimistic
+            // scene state right away instead of waiting for the next poll.
+            if let Err(err) = self.notify_of_state_change(&device.id).await {
+                log::warn!("Unable to publish scene state for {device}: {err:#}");
+            }
             return Ok(());
         }
 
