@@ -364,17 +364,104 @@ pub struct HumidifierAutoMode {
 pub struct SetSceneCode {
     code: u16,
     scence_param: String,
+    scene_type: u32,
 }
 
 impl SetSceneCode {
-    pub fn new(code: u16, scence_param: String) -> Self {
-        Self { code, scence_param }
+    pub fn new(code: u16, scence_param: String, scene_type: u32) -> Self {
+        Self {
+            code,
+            scence_param,
+            scene_type,
+        }
+    }
+
+    fn encode(&self) -> anyhow::Result<Vec<u8>> {
+        match self.scene_type {
+            // Static scenes have no parameter blob; only the activation
+            // packet is sent.
+            0 => self.encode_activation_only(),
+            // RGBIC scenes (the H2800's `sceneType=6`) use a 17-byte
+            // multi-packet stream. This is a different framing from the
+            // legacy scene encoder below.
+            6 => self.encode_rgbic(),
+            _ => self.encode_legacy(),
+        }
+    }
+
+    fn activation_frame(&self) -> anyhow::Result<Vec<u8>> {
+        if self.code == 0 {
+            anyhow::bail!("scene code 0 is not a valid activation");
+        }
+        let hi = (self.code >> 8) as u8;
+        let lo = (self.code & 0xff) as u8;
+        Ok(finish(vec![0x33, 0x05, 0x04, lo, hi]))
+    }
+
+    fn encode_activation_only(&self) -> anyhow::Result<Vec<u8>> {
+        if !self.scence_param.is_empty() {
+            anyhow::bail!("static scene {} has a parameter blob", self.code);
+        }
+        self.activation_frame()
+    }
+
+    /// Encode `sceneType=6` scenes, as used by the Govee H2800.
+    ///
+    /// The parameter blob is prefixed with `01 <packet count>` and split into
+    /// 17-byte chunks. Every chunk becomes an `A3 <seq>` frame; the last frame
+    /// uses `0xFF` as sequence number. Govee always sends at least two such
+    /// frames, even for short parameters, followed by the activation frame.
+    fn encode_rgbic(&self) -> anyhow::Result<Vec<u8>> {
+        const PACKET_SIZE: usize = 17;
+        const MAX_PACKETS: usize = 255;
+
+        let bytes = data_encoding::BASE64.decode(self.scence_param.as_bytes())?;
+        if bytes.first() != Some(&0x0a) {
+            anyhow::bail!(
+                "sceneType=6 parameter for scene {} must start with 0x0A",
+                self.code
+            );
+        }
+
+        let packets = std::cmp::max(2, (2 + bytes.len()).div_ceil(PACKET_SIZE));
+        if packets > MAX_PACKETS {
+            anyhow::bail!(
+                "scene {} needs {packets} packets, max is {MAX_PACKETS}",
+                self.code
+            );
+        }
+
+        let mut stream = Vec::with_capacity(2 + bytes.len());
+        stream.push(0x01);
+        stream.push(packets as u8);
+        stream.extend_from_slice(&bytes);
+
+        let mut padded = Vec::with_capacity((packets + 1) * 20);
+        for index in 0..packets {
+            let sequence = if index + 1 == packets {
+                0xff
+            } else {
+                index as u8
+            };
+            let start = index * PACKET_SIZE;
+            let chunk = stream.get(start..).unwrap_or_default();
+            let chunk = &chunk[..chunk.len().min(PACKET_SIZE)];
+
+            let mut payload = Vec::with_capacity(2 + PACKET_SIZE);
+            payload.push(0xa3);
+            payload.push(sequence);
+            payload.extend_from_slice(chunk);
+            padded.append(&mut finish(payload));
+        }
+
+        padded.append(&mut self.activation_frame()?);
+        Ok(padded)
     }
 
     /// For reference, see:
     /// <https://github.com/egold555/Govee-Reverse-Engineering/issues/11#issuecomment-2565692233>
     /// <https://github.com/AlgoClaw/Govee/blob/main/decoded/explanation>
-    fn encode(&self) -> anyhow::Result<Vec<u8>> {
+    fn encode_legacy(&self) -> anyhow::Result<Vec<u8>> {
         let bytes = data_encoding::BASE64.decode(self.scence_param.as_bytes())?;
 
         let mut data = vec![0xa3, 0x00, 0x01, 0x00 /* line count */, 0x02];
@@ -407,9 +494,7 @@ impl SetSceneCode {
         }
 
         // and finally encode the scene code as the final packet "line"
-        let hi = (self.code >> 8) as u8;
-        let lo = (self.code & 0xff) as u8;
-        padded.append(&mut finish(vec![0x33, 0x05, 0x04, lo, hi]));
+        padded.append(&mut self.activation_frame()?);
         Ok(padded)
     }
 
@@ -635,7 +720,7 @@ mod test {
         const FOREST_SCENCE_PARAM: &str = "AyYAAQAKAgH/GQG0CgoCyBQF//8AAP//////AP//lP8AFAGWAAAAACMAAg8FAgH/FAH7AAAB+goEBP8AtP8AR///4/8AAAAAAAAAABoAAAABAgH/BQHIFBQC7hQBAP8AAAAAAAAAAA==";
         const FOREST_SCENE_CODE: u16 = 212;
 
-        let command = SetSceneCode::new(FOREST_SCENE_CODE, FOREST_SCENCE_PARAM.to_string());
+        let command = SetSceneCode::new(FOREST_SCENE_CODE, FOREST_SCENCE_PARAM.to_string(), 3);
 
         let padded = command.encode().unwrap();
 
@@ -664,6 +749,88 @@ a3 ff 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 5c
 33 05 04 d4 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 e6
 "
         );
+    }
+
+    #[test]
+    fn h2800_scene_vectors() {
+        const CYBER_PARAM: &str = "CgIoAAAABAAB//8AxAEBAroUBAAA//8LFosA/wHo/xAA5gAA/AAAAgID/ygAAAAEAAH//wDEAQECuhQEAAD//wsWiwD/Aej/EADmAAD8AAACAAH/";
+        const CYBER_CODE: u16 = 33285;
+
+        let command = SetSceneCode::new(CYBER_CODE, CYBER_PARAM.to_string(), 6);
+        let encoded = Base64HexBytes::encode_for_sku("Generic:Light", &command)
+            .unwrap()
+            .base64();
+
+        let expected: Vec<String> = [
+            "owABBgoCKAAAAAQAAf//AMQBAUU=",
+            "owECuhQEAAD//wsWiwD/Aej/EGU=",
+            "owIA5gAA/AAAAgID/ygAAAAEAGs=",
+            "owMB//8AxAEBAroUBAAA//8LFtA=",
+            "owSLAP8B6P8QAOYAAPwAAAIAAcw=",
+            "o///AAAAAAAAAAAAAAAAAAAAAKM=",
+            "MwUEBYIAAAAAAAAAAAAAAAAAALU=",
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+
+        assert_eq!(encoded, expected);
+    }
+
+    #[test]
+    fn h2800_static_scene_is_activation_only() {
+        let command = SetSceneCode::new(1, String::new(), 0);
+        let bytes = command.encode().unwrap();
+        assert_eq!(bytes.len(), 20);
+        assert_eq!(&bytes[..5], &[0x33, 0x05, 0x04, 0x01, 0x00]);
+        assert_eq!(bytes[19], 0x33);
+    }
+
+    #[test]
+    fn h2800_short_param_uses_two_packets() {
+        let param = [0x0a, 0x01, 0x02, 0x03];
+        let command = SetSceneCode::new(402, data_encoding::BASE64.encode(&param), 6);
+        let bytes = command.encode().unwrap();
+
+        assert_eq!(bytes.len(), 60);
+        assert_eq!(
+            &bytes[..8],
+            &[0xa3, 0x00, 0x01, 0x02, 0x0a, 0x01, 0x02, 0x03]
+        );
+        assert_eq!(&bytes[20..22], &[0xa3, 0xff]);
+        assert!(bytes[22..39].iter().all(|&b| b == 0));
+        assert_eq!(&bytes[40..45], &[0x33, 0x05, 0x04, 0x92, 0x01]);
+    }
+
+    #[test]
+    fn h2800_packet_boundaries() {
+        fn frame_count(param_len: usize) -> usize {
+            let mut param = vec![0x0a];
+            param.resize(param_len, 0);
+            let command = SetSceneCode::new(402, data_encoding::BASE64.encode(&param), 6);
+            command.encode().unwrap().len() / 20
+        }
+
+        assert_eq!(frame_count(15), 3); // full packet + empty 0xFF
+        assert_eq!(frame_count(16), 3); // one byte in 0xFF
+        assert_eq!(frame_count(32), 3); // two full A3 packets
+        assert_eq!(frame_count(33), 4); // one byte in a third packet
+    }
+
+    #[test]
+    fn h2800_scene_validation() {
+        assert!(SetSceneCode::new(402, String::new(), 6).encode().is_err());
+        assert!(
+            SetSceneCode::new(402, data_encoding::BASE64.encode(&[0x0b]), 6)
+                .encode()
+                .is_err()
+        );
+        assert!(
+            SetSceneCode::new(402, data_encoding::BASE64.encode(&[0x0a]), 0)
+                .encode()
+                .is_err()
+        );
+        assert!(SetSceneCode::new(0, String::new(), 0).encode().is_err());
     }
 
     #[test]
