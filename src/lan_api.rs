@@ -249,6 +249,11 @@ impl LanDevice {
             .await
     }
 
+    pub async fn send_zone(&self, zone: crate::ble::Zone, on: bool) -> anyhow::Result<()> {
+        let encoded = crate::ble::encode_zone_toggle(zone, on).base64();
+        self.send_real(encoded).await
+    }
+
     pub async fn send_color_temperature_kelvin(
         &self,
         color_temperature_kelvin: u32,

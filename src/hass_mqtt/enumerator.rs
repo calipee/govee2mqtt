@@ -8,7 +8,7 @@ use crate::hass_mqtt::number::WorkModeNumber;
 use crate::hass_mqtt::scene::SceneConfig;
 use crate::hass_mqtt::select::{SceneModeSelect, WorkModeSelect};
 use crate::hass_mqtt::sensor::{CapabilitySensor, DeviceStatusDiagnostic, GlobalFixedDiagnostic};
-use crate::hass_mqtt::switch::CapabilitySwitch;
+use crate::hass_mqtt::switch::{CapabilitySwitch, LocalZoneSwitch};
 use crate::hass_mqtt::work_mode::ParsedWorkMode;
 use crate::platform_api::{DeviceCapability, DeviceCapabilityKind, DeviceType};
 use crate::service::device::Device as ServiceDevice;
@@ -177,7 +177,11 @@ pub async fn enumerate_entities_for_device(
         for cap in &info.capabilities {
             match &cap.kind {
                 DeviceCapabilityKind::Toggle | DeviceCapabilityKind::OnOff => {
-                    entities.add(CapabilitySwitch::new(d, state, cap).await?);
+                    // H2800 zones are controlled locally; don't create a
+                    // second, Platform-API-backed switch for the same zone.
+                    if d.local_zone_by_instance(&cap.instance).is_none() {
+                        entities.add(CapabilitySwitch::new(d, state, cap).await?);
+                    }
                 }
                 DeviceCapabilityKind::ColorSetting
                 | DeviceCapabilityKind::SegmentColorSetting
@@ -215,5 +219,10 @@ pub async fn enumerate_entities_for_device(
             }
         }
     }
+
+    for zone in d.local_zones() {
+        entities.add(LocalZoneSwitch::new(d, *zone));
+    }
+
     Ok(())
 }

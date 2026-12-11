@@ -1,4 +1,4 @@
-use crate::ble::{Base64HexBytes, SetHumidifierMode, SetHumidifierNightlightParams};
+use crate::ble::{Base64HexBytes, SetHumidifierMode, SetHumidifierNightlightParams, Zone};
 use crate::lan_api::{Client as LanClient, DeviceStatus as LanDeviceStatus, LanDevice};
 use crate::platform_api::{DeviceCapability, DeviceType, GoveeApiClient};
 use crate::service::coordinator::Coordinator;
@@ -568,6 +568,28 @@ impl State {
             }
         }
         anyhow::bail!("Unable to control color for {device}");
+    }
+
+    pub async fn device_set_local_zone(
+        self: &Arc<Self>,
+        device: &Device,
+        zone: Zone,
+        on: bool,
+    ) -> anyhow::Result<()> {
+        if let Some(lan_dev) = &device.lan_device {
+            if device.local_zone_protocol()
+                == Some(crate::service::quirks::LocalZoneProtocol::H2800PtReal)
+            {
+                log::info!(
+                    "Using LAN API to set {device} zone {zone:?} {}",
+                    if on { "on" } else { "off" }
+                );
+                lan_dev.send_zone(zone, on).await?;
+                return Ok(());
+            }
+        }
+
+        anyhow::bail!("Unable to control local zone {zone:?} for {device}");
     }
 
     pub async fn poll_after_control(self: &Arc<Self>, id: String) {

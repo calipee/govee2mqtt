@@ -491,6 +491,56 @@ fn finish(mut data: Vec<u8>) -> Vec<u8> {
     data
 }
 
+/// The three independently switchable light zones of the Govee H2800.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Zone {
+    Desk,
+    Ambient,
+    Wall,
+}
+
+impl Zone {
+    pub const ALL: [Zone; 3] = [Zone::Desk, Zone::Ambient, Zone::Wall];
+
+    /// The Govee capability instance name for this zone.
+    pub fn instance(self) -> &'static str {
+        match self {
+            Zone::Desk => "deskLightToggle",
+            Zone::Ambient => "ambientLightToggle",
+            Zone::Wall => "wallWashingLightToggle",
+        }
+    }
+
+    /// Human-readable name used for the Home Assistant switch.
+    pub fn label(self) -> &'static str {
+        match self {
+            Zone::Desk => "Desk light",
+            Zone::Ambient => "Ambient light",
+            Zone::Wall => "Wall-washing light",
+        }
+    }
+
+    /// Zone byte in the H2800 `33 36 <zone> <on>` frame.
+    pub fn code(self) -> u8 {
+        match self {
+            Zone::Desk => 0x02,
+            Zone::Ambient => 0x00,
+            Zone::Wall => 0x01,
+        }
+    }
+
+    pub fn from_instance(instance: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|zone| zone.instance() == instance)
+    }
+}
+
+/// Encode the 20-byte `ptReal` frame that switches one H2800 zone on or off.
+pub fn encode_zone_toggle(zone: Zone, on: bool) -> Base64HexBytes {
+    Base64HexBytes::with_bytes(vec![0x33, 0x36, zone.code(), u8::from(on)])
+}
+
 impl DecodePacketParam for bool {
     fn decode_param<'a>(&mut self, data: &'a [u8]) -> anyhow::Result<&'a [u8]> {
         let mut byte = 0u8;
@@ -614,5 +664,40 @@ a3 ff 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 5c
 33 05 04 d4 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 e6
 "
         );
+    }
+
+    #[test]
+    fn h2800_zone_toggle_vectors() {
+        let vectors = [
+            (Zone::Ambient, true, "MzYAAQAAAAAAAAAAAAAAAAAAAAQ="),
+            (Zone::Ambient, false, "MzYAAAAAAAAAAAAAAAAAAAAAAAU="),
+            (Zone::Wall, true, "MzYBAQAAAAAAAAAAAAAAAAAAAAU="),
+            (Zone::Wall, false, "MzYBAAAAAAAAAAAAAAAAAAAAAAQ="),
+            (Zone::Desk, true, "MzYCAQAAAAAAAAAAAAAAAAAAAAY="),
+            (Zone::Desk, false, "MzYCAAAAAAAAAAAAAAAAAAAAAAc="),
+        ];
+
+        for (zone, on, expected) in vectors {
+            assert_eq!(
+                encode_zone_toggle(zone, on).base64(),
+                vec![expected],
+                "unexpected frame for {zone:?} on={on}"
+            );
+        }
+    }
+
+    #[test]
+    fn h2800_zone_instances() {
+        assert_eq!(Zone::from_instance("deskLightToggle"), Some(Zone::Desk));
+        assert_eq!(
+            Zone::from_instance("ambientLightToggle"),
+            Some(Zone::Ambient)
+        );
+        assert_eq!(
+            Zone::from_instance("wallWashingLightToggle"),
+            Some(Zone::Wall)
+        );
+        assert_eq!(Zone::from_instance("powerSwitch"), None);
+        assert_eq!(Zone::from_instance(""), None);
     }
 }

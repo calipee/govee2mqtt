@@ -1,3 +1,4 @@
+use crate::ble::Zone;
 use crate::hass_mqtt::base::{Device, EntityConfig, Origin};
 use crate::hass_mqtt::instance::{publish_entity_config, EntityInstance};
 use crate::platform_api::DeviceCapability;
@@ -55,6 +56,36 @@ impl SwitchConfig {
 
     pub async fn publish(&self, state: &StateHandle, client: &HassClient) -> anyhow::Result<()> {
         publish_entity_config("switch", state, client, &self.base, self).await
+    }
+
+    pub fn for_local_zone(device: &ServiceDevice, zone: Zone) -> Self {
+        let command_topic = format!(
+            "gv2mqtt/switch/{id}/command/{inst}",
+            id = topic_safe_id(device),
+            inst = zone.instance()
+        );
+        let state_topic = switch_instance_state_topic(device, zone.instance());
+        let availability_topic = availability_topic();
+        let unique_id = format!(
+            "gv2mqtt-{id}-{inst}",
+            id = topic_safe_id(device),
+            inst = zone.instance()
+        );
+
+        Self {
+            base: EntityConfig {
+                availability_topic,
+                name: Some(zone.label().to_string()),
+                device_class: None,
+                origin: Origin::default(),
+                device: Device::for_device(device),
+                unique_id,
+                entity_category: None,
+                icon: Some("mdi:lightbulb".to_string()),
+            },
+            command_topic,
+            state_topic,
+        }
     }
 }
 
@@ -140,5 +171,76 @@ impl EntityInstance for CapabilitySwitch {
             instance = self.instance_name
         );
         Ok(())
+    }
+}
+
+/// A switch for one of the H2800's independently switchable light zones.
+///
+/// The zones are write-only over the LAN API, so the state is published
+/// optimistically after each successful command. On startup the state is
+/// unknown until the first command.
+pub struct LocalZoneSwitch {
+    switch: SwitchConfig,
+}
+
+impl LocalZoneSwitch {
+    pub fn new(device: &ServiceDevice, zone: Zone) -> Self {
+        Self {
+            switch: SwitchConfig::for_local_zone(device, zone),
+        }
+    }
+}
+
+#[async_trait]
+impl EntityInstance for LocalZoneSwitch {
+    async fn publish_config(&self, state: &StateHandle, client: &HassClient) -> anyhow::Result<()> {
+        self.switch.publish(state, client).await
+    }
+
+    async fn notify_state(&self, _client: &HassClient) -> anyhow::Result<()> {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+    use crate::lan_api::LanDevice;
+
+    fn h2800() -> ServiceDevice {
+        let mut device = ServiceDevice::new("H2800", "14:3A:EF:27:3B:01:0A:25");
+        device.set_lan_device(LanDevice {
+            ip: "192.168.3.194".parse().unwrap(),
+            device: "14:3A:EF:27:3B:01:0A:25".to_string(),
+            sku: "H2800".to_string(),
+            ble_version_hard: "3.08.01".to_string(),
+            ble_version_soft: "1.00.21".to_string(),
+            wifi_version_hard: "1.07.00".to_string(),
+            wifi_version_soft: "1.01.14".to_string(),
+        });
+        device
+    }
+
+    #[test]
+    fn h2800_local_zone_switch_topics() {
+        let config = SwitchConfig::for_local_zone(&h2800(), Zone::Desk);
+
+        assert_eq!(config.base.name.as_deref(), Some("Desk light"));
+        assert_eq!(
+            config.base.unique_id,
+            "gv2mqtt-143AEF273B010A25-deskLightToggle"
+        );
+        assert_eq!(
+            config.command_topic,
+            "gv2mqtt/switch/143AEF273B010A25/command/deskLightToggle"
+        );
+        assert_eq!(
+            config.state_topic,
+            "gv2mqtt/switch/143AEF273B010A25/deskLightToggle/state"
+        );
+        assert_eq!(
+            config.base.device.identifiers,
+            vec!["gv2mqtt-143AEF273B010A25".to_string()]
+        );
     }
 }

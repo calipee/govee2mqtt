@@ -21,6 +21,12 @@ impl HumidityUnits {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LocalZoneProtocol {
+    /// Govee H2800 `ptReal` frames: `33 36 <zone> <on>`.
+    H2800PtReal,
+}
+
 #[derive(Clone, Debug)]
 pub struct Quirk {
     pub sku: Cow<'static, str>,
@@ -31,6 +37,7 @@ pub struct Quirk {
     pub avoid_platform_api: bool,
     pub ble_only: bool,
     pub lan_api_capable: bool,
+    pub local_zone_protocol: Option<LocalZoneProtocol>,
     pub device_type: DeviceType,
     pub platform_temperature_sensor_units: Option<TemperatureUnits>,
     pub platform_humidity_sensor_units: Option<HumidityUnits>,
@@ -56,6 +63,7 @@ impl Quirk {
             ble_only: false,
             icon: icon.into(),
             lan_api_capable: false,
+            local_zone_protocol: None,
             device_type,
             platform_temperature_sensor_units: None,
             platform_humidity_sensor_units: None,
@@ -125,6 +133,11 @@ impl Quirk {
 
     pub fn with_lan_api(mut self) -> Self {
         self.lan_api_capable = true;
+        self
+    }
+
+    pub fn with_local_zones(mut self, protocol: LocalZoneProtocol) -> Self {
+        self.local_zone_protocol = Some(protocol);
         self
     }
 
@@ -288,6 +301,9 @@ fn load_quirks() -> HashMap<String, Quirk> {
         Quirk::lan_api_capable_light("H7060", FLOOD),
         Quirk::lan_api_capable_light("H6046", TV_BACK),
         Quirk::lan_api_capable_light("H6047", TV_BACK),
+        Quirk::lan_api_capable_light("H2800", DESK)
+            .with_color_temp_range(2700, 6500)
+            .with_local_zones(LocalZoneProtocol::H2800PtReal),
         Quirk::lan_api_capable_light("H6051", DESK),
         Quirk::lan_api_capable_light("H6056", STRIP_ALT),
         Quirk::lan_api_capable_light("H6059", NIGHTLIGHT),

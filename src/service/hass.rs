@@ -451,7 +451,17 @@ async fn mqtt_switch_command(
         _ => anyhow::bail!("invalid {command} for {id}"),
     };
 
-    if instance == "powerSwitch" {
+    if let Some(zone) = device.local_zone_by_instance(&instance) {
+        state.device_set_local_zone(&device, zone, on).await?;
+        if let Some(client) = state.get_hass_client().await {
+            client
+                .publish(
+                    switch_instance_state_topic(&device, &instance),
+                    if on { "ON" } else { "OFF" },
+                )
+                .await?;
+        }
+    } else if instance == "powerSwitch" {
         state.device_power_on(&device, on).await?;
     } else if let Some(client) = state.get_platform_client().await {
         if let Some(http_dev) = &device.http_device_info {

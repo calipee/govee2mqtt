@@ -1,10 +1,10 @@
-use crate::ble::NotifyHumidifierNightlightParams;
+use crate::ble::{NotifyHumidifierNightlightParams, Zone};
 use crate::commands::serve::POLL_INTERVAL;
 use crate::lan_api::{DeviceColor, DeviceStatus as LanDeviceStatus, LanDevice};
 use crate::platform_api::{
     DeviceCapability, DeviceCapabilityState, DeviceType, HttpDeviceInfo, HttpDeviceState,
 };
-use crate::service::quirks::{resolve_quirk, Quirk, BULB};
+use crate::service::quirks::{resolve_quirk, LocalZoneProtocol, Quirk, BULB};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -593,6 +593,31 @@ impl Device {
     pub fn is_controllable(&self) -> bool {
         !matches!(self.is_ble_only_device(), Some(true))
     }
+
+    pub fn local_zone_protocol(&self) -> Option<LocalZoneProtocol> {
+        self.resolve_quirk().and_then(|q| q.local_zone_protocol)
+    }
+
+    /// True when this device has independently switchable zones that we can
+    /// control over the LAN API without the Platform API.
+    pub fn supports_local_zones(&self) -> bool {
+        self.lan_device.is_some() && self.local_zone_protocol().is_some()
+    }
+
+    pub fn local_zone_by_instance(&self, instance: &str) -> Option<Zone> {
+        if !self.supports_local_zones() {
+            return None;
+        }
+        Zone::from_instance(instance)
+    }
+
+    pub fn local_zones(&self) -> &'static [Zone] {
+        if self.supports_local_zones() {
+            &Zone::ALL
+        } else {
+            &[]
+        }
+    }
 }
 
 #[cfg(test)]
@@ -609,5 +634,56 @@ mod test {
 
         let device = Device::new("H6127", "ce");
         assert_eq!(device.name(), "H6127_CE");
+    }
+
+    #[test]
+    fn h2800_local_zone_discovery() {
+        let mut device = Device::new("H2800", "14:3A:EF:27:3B:01:0A:25");
+        assert!(!device.supports_local_zones());
+        assert_eq!(device.local_zone_by_instance("deskLightToggle"), None);
+
+        device.set_lan_device(LanDevice {
+            ip: "192.168.3.194".parse().unwrap(),
+            device: "14:3A:EF:27:3B:01:0A:25".to_string(),
+            sku: "H2800".to_string(),
+            ble_version_hard: "3.08.01".to_string(),
+            ble_version_soft: "1.00.21".to_string(),
+            wifi_version_hard: "1.07.00".to_string(),
+            wifi_version_soft: "1.01.14".to_string(),
+        });
+
+        assert!(device.supports_local_zones());
+        assert_eq!(
+            device.local_zone_protocol(),
+            Some(LocalZoneProtocol::H2800PtReal)
+        );
+        assert_eq!(
+            device.local_zone_by_instance("deskLightToggle"),
+            Some(Zone::Desk)
+        );
+        assert_eq!(
+            device.local_zone_by_instance("ambientLightToggle"),
+            Some(Zone::Ambient)
+        );
+        assert_eq!(
+            device.local_zone_by_instance("wallWashingLightToggle"),
+            Some(Zone::Wall)
+        );
+        assert_eq!(device.local_zone_by_instance("powerSwitch"), None);
+        assert_eq!(device.get_color_temperature_range(), Some((2700, 6500)));
+
+        // A LAN device without the H2800 quirk must not claim local zones.
+        let mut other = Device::new("H6072", "AA:BB:CC:DD:EE:FF:00:01");
+        other.set_lan_device(LanDevice {
+            ip: "192.168.3.195".parse().unwrap(),
+            device: "AA:BB:CC:DD:EE:FF:00:01".to_string(),
+            sku: "H6072".to_string(),
+            ble_version_hard: String::new(),
+            ble_version_soft: String::new(),
+            wifi_version_hard: String::new(),
+            wifi_version_soft: String::new(),
+        });
+        assert!(!other.supports_local_zones());
+        assert_eq!(other.local_zone_by_instance("deskLightToggle"), None);
     }
 }
